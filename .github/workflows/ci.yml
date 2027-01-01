@@ -44,7 +44,7 @@ env:
   # loquitur-dev/loquitur-profiles names, so that under the canonical account a tag moved to another commit
   # fails the job; under any other account that account's loquitur-profiles must hold the same commit.
   PROFILES_TAG: v0.1.0
-  PROFILES_COMMIT: 444c62f738e4bd78b258cc5ca22bd06fc0f5f9da
+  PROFILES_COMMIT: ceefb0a89e03531ef02012a330557cfc17ebaedd
 
 jobs:
   test:
