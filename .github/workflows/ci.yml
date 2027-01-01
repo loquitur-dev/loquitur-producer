@@ -1,0 +1,402 @@
+name: ci
+on:
+  # Pushes to main, every tag but a release tag, and pull requests. A tag scans the whole history (job
+  # publication). A release tag vX.Y.Z is left out, since release.yml calls this workflow on that commit and a
+  # second run would only repeat it; the excluded pattern is the one release.yml starts on. With `branches`
+  # set, a tag push runs the workflow only through a `tags` filter, and GitHub takes `tags` or `tags-ignore`,
+  # not both: so `tags` names every tag, then excludes the release ones.
+  push:
+    branches: [ main ]
+    tags: ["**", "!v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+  # The release workflow runs these same checks on the tagged commit before it builds anything. A called
+  # workflow reads only the secrets its caller passes: release.yml passes the profiles deploy key, and nothing
+  # else.
+  workflow_call:
+    secrets:
+      LOQUITUR_PROFILES_DEPLOY_KEY:
+        required: false
+
+# One run per branch and event; called by the release workflow, github.workflow and github.ref are the
+# caller's, so the group starts with `ci-` and names the event.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The public reference repositories are read from the canonical account, loquitur-dev, whichever account
+  # holds this copy, at a tag that must name the full commit beside it: a tag moved to another commit fails the
+  # job.
+  REF_OWNER: loquitur-dev
+  PROTOCOL_TAG: v0.1.1
+  PROTOCOL_COMMIT: c9c4641e2264c7f8f04f03e9030a58ea6f36696b
+  SCHEMAS_TAG: v0.1.1
+  SCHEMAS_COMMIT: b67a5bbec00e3d63b6be064ea9efdf8756f2a67e
+  VERIFY_PY_TAG: v0.1.1
+  VERIFY_PY_COMMIT: 0d34f53e08a1493eccbc8b84b5a8ac11c5bc7dd3
+  VERIFY_TS_TAG: v0.1.1
+  VERIFY_TS_COMMIT: 9da8f044c63aa6dacc3a7a09b442384e5b976c9f
+  # The profiles the acceptance tests read, compared in full with PROFILES_COMMIT wherever they are read from
+  # (the acceptance job says where). PROFILES_COMMIT is the commit that the tag PROFILES_TAG of
+  # loquitur-dev/loquitur-profiles names, so that under the canonical account a tag moved to another commit
+  # fails the job; under any other account that account's loquitur-profiles must hold the same commit.
+  PROFILES_TAG: v0.1.0
+  PROFILES_COMMIT: 444c62f738e4bd78b258cc5ca22bd06fc0f5f9da
+
+jobs:
+  test:
+    # Checks that need no sibling: lint, types, the suite without the reference verifiers (their tests
+    # skip and say so) and the isolation check.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: loquitur-producer }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-schemas
+          ref: ${{ env.SCHEMAS_TAG }}
+          path: loquitur-schemas
+          persist-credentials: false
+      - name: loquitur-schemas is at the pinned commit
+        run: |
+          set -euo pipefail
+          head="$(git -C loquitur-schemas rev-parse HEAD)"
+          if [ "$head" != "$SCHEMAS_COMMIT" ]; then
+            echo "::error::loquitur-schemas $SCHEMAS_TAG is at $head, not the pinned $SCHEMAS_COMMIT"
+            exit 1
+          fi
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m pip install pip==26.2.1
+          python -m pip install ./loquitur-schemas
+          python -m pip install -e "./loquitur-producer[dev]"
+      - name: Print the resolved dependency versions
+        run: python -m pip list --format=freeze | grep -i -E "^(cryptography|loquitur|pytest|hypothesis)"
+      - name: Lint (ruff)
+        working-directory: loquitur-producer
+        run: |
+          python -m pip install ruff==0.15.12
+          ruff check src tests tools
+          ruff format --check src tests tools
+      - name: Type check (mypy --strict, configured in pyproject.toml)
+        working-directory: loquitur-producer
+        run: |
+          python -m pip install mypy==2.4.0
+          mypy
+      - name: Type check the publication scanner (mypy --strict)
+        working-directory: loquitur-producer
+        run: mypy --strict tools/scan_publication.py
+      - name: Test
+        working-directory: loquitur-producer
+        run: pytest -q
+      - name: The verdict path uses no network and no model
+        working-directory: loquitur-producer
+        run: python tools/check_verdict_path_isolation.py
+
+  acceptance:
+    # The suite with the reference verifiers and the profiles beside it, at the pinned tags and commits, as the
+    # tests look for them (LOQUITUR_REF_DIR, LOQUITUR_PROFILES_DIR). It runs in every copy of the repository;
+    # a reference it cannot read fails it, nothing skips it.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: loquitur-producer }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-protocol
+          ref: ${{ env.PROTOCOL_TAG }}
+          path: ref/loquitur-protocol
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-schemas
+          ref: ${{ env.SCHEMAS_TAG }}
+          path: ref/loquitur-schemas
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-verify-py
+          ref: ${{ env.VERIFY_PY_TAG }}
+          path: ref/loquitur-verify-py
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-verify-ts
+          ref: ${{ env.VERIFY_TS_TAG }}
+          path: ref/loquitur-verify-ts
+          persist-credentials: false
+      # loquitur-profiles is read from the account that holds this copy. Under the canonical account,
+      # loquitur-dev, it is public and carries the release tag, so it is checked out at PROFILES_TAG with the
+      # job token and no secret, and a run for a pull request from a fork reads it too; the step after the
+      # checkout compares the commit the tag names with PROFILES_COMMIT. Under any other account a job token
+      # reads its own repository only and that account's loquitur-profiles may be private, so it is checked out
+      # at PROFILES_COMMIT with the repository secret LOQUITUR_PROFILES_DEPLOY_KEY, the private half of a
+      # read-only deploy key of that account's loquitur-profiles. Without the secret the step below fails the
+      # job: the acceptance tests are never skipped for want of it. A run for a Dependabot pull request reads
+      # Dependabot's secrets, not the Actions secrets, so the key is set in both.
+      - name: The profiles deploy key is set under any other account
+        if: github.repository_owner != env.REF_OWNER
+        env:
+          DEPLOY_KEY: ${{ secrets.LOQUITUR_PROFILES_DEPLOY_KEY }}
+          ACCOUNT: ${{ github.repository_owner }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::the secret LOQUITUR_PROFILES_DEPLOY_KEY is not set: it holds the private half of a read-only deploy key of $ACCOUNT/loquitur-profiles, which this job reads at $PROFILES_COMMIT"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/loquitur-profiles
+          ref: ${{ github.repository_owner == env.REF_OWNER && env.PROFILES_TAG || env.PROFILES_COMMIT }}
+          path: profiles
+          ssh-key: ${{ github.repository_owner != env.REF_OWNER && secrets.LOQUITUR_PROFILES_DEPLOY_KEY || '' }}
+          persist-credentials: false
+      - name: The references and the profiles are at the pinned commits
+        run: |
+          set -euo pipefail
+          fail=0
+          for pair in "ref/loquitur-protocol $PROTOCOL_COMMIT" "ref/loquitur-schemas $SCHEMAS_COMMIT" \
+              "ref/loquitur-verify-py $VERIFY_PY_COMMIT" "ref/loquitur-verify-ts $VERIFY_TS_COMMIT" \
+              "profiles $PROFILES_COMMIT"; do
+            read -r path commit <<< "$pair"
+            head="$(git -C "$path" rev-parse HEAD)"
+            if [ "$head" != "$commit" ]; then
+              echo "::error::$path is at $head, not the pinned $commit"
+              fail=1
+            fi
+          done
+          exit "$fail"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with: { python-version: "${{ matrix.python-version }}" }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: "22" }
+      - name: Build the TypeScript verifier
+        working-directory: ref/loquitur-verify-ts
+        run: |
+          npm ci
+          npm run build
+      - name: Install
+        run: |
+          python -m pip install pip==26.2.1
+          python -m pip install ./ref/loquitur-schemas ./ref/loquitur-verify-py
+          python -m pip install -e "./loquitur-producer[dev]"
+      - name: Test with every reference present
+        working-directory: loquitur-producer
+        env:
+          LOQUITUR_REF_DIR: ${{ github.workspace }}/ref
+          LOQUITUR_PROFILES_DIR: ${{ github.workspace }}/profiles
+        run: pytest -q -rs
+
+  no-secret-in-dist:
+    # The built files hold no private-key material and no loquitur/__init__.py (PEP 420 namespace).
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with: { python-version: "${{ matrix.python-version }}" }
+      - name: Build and inspect
+        run: |
+          python -m pip install pip==26.2.1 build==1.6.1
+          python -m build
+          python tools/check_dist.py dist
+
+  dependency-advisories:
+    # The dependencies an install of the producer resolves from a package index, checked against the published
+    # advisories with pip_audit, a free tool that reads the PyPI and OSV advisory databases; no account or paid
+    # service is involved. Pinned, as the linters are, so that the gate changes only with a commit. loquitur-schemas
+    # is on no index: it is built from its pinned checkout, and tools/sbom_requirements.py lists what the two wheels
+    # need from elsewhere, which is what is checked. A known advisory fails the job; an advisory published after a
+    # run is found by the next run, since nothing here runs on a schedule.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: loquitur-producer
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-schemas
+          ref: ${{ env.SCHEMAS_TAG }}
+          path: loquitur-schemas
+          persist-credentials: false
+      - name: loquitur-schemas is at the pinned commit
+        run: |
+          set -euo pipefail
+          head="$(git -C loquitur-schemas rev-parse HEAD)"
+          if [ "$head" != "$SCHEMAS_COMMIT" ]; then
+            echo "::error::loquitur-schemas $SCHEMAS_TAG is at $head, not the pinned $SCHEMAS_COMMIT"
+            exit 1
+          fi
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with: { python-version: "3.14" }
+      - name: Install pip_audit (pinned)
+        run: python -m pip install pip==26.2.1 pip_audit==2.10.1
+      - name: The dependencies resolved from an index
+        run: |
+          set -euo pipefail
+          wheels="$RUNNER_TEMP/wheels"
+          python -m pip wheel --no-deps --wheel-dir "$wheels" ./loquitur-producer ./loquitur-schemas
+          python loquitur-producer/tools/sbom_requirements.py "$wheels"/*.whl > "$RUNNER_TEMP/requirements.txt"
+          cat "$RUNNER_TEMP/requirements.txt"
+      - name: No known advisory in the dependencies
+        run: python -m pip_audit --strict --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
+
+  reuse:
+    # Every file carries its copyright and license, through REUSE.toml: `reuse lint` fails on a file that has
+    # neither, on a license used and not in LICENSES/, and on one there and unused. The tool is pinned, as the
+    # linters are, so that the gate changes only with a commit.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with: { python-version: "3.14" }
+      - name: Install reuse (pinned)
+        run: python -m pip install reuse==5.0.2
+      - name: Every file has its copyright and license (REUSE 3.3)
+        run: reuse lint
+
+  publication:
+    # tools/scan_publication.py over the tracked files and over the history the event adds: key and salt
+    # material, local paths, personal addresses, internal notes and work items, overstating words, work
+    # files, and the commit rules (one sign-off by the author, no merge commit, no co-author trailer, and the
+    # wording rules for every message but Dependabot's). This repository is published as a copy of one
+    # commit, never with its development history; on that copy the first push, which creates main, and every
+    # tag scan every commit reachable from HEAD, so the history scan is the gate of the release copy.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Publication scanner over the tree and the history
+        # A pull request: the commits it adds, BASE..HEAD, not the merge commit GitHub builds to test it. A push to
+        # main: the commits the push adds, BEFORE..AFTER; the commits before it were scanned by the push that added
+        # them. A push that creates main (BEFORE is all zeros), or one whose BEFORE is not in the clone, as after a
+        # force push: every commit reachable from HEAD. Other branches are not scanned on a push, so a commit they
+        # also hold has not been checked and is not left out. A tag: every commit reachable from HEAD. A merge
+        # commit or a squash merge on main fails here, with a message that says pull requests are merged with
+        # "Rebase and merge" only.
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          zero="0000000000000000000000000000000000000000"
+          pushed=no
+          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "branch" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$zero" ]; then
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              pushed=yes
+            else
+              echo "the commit before the push, $BEFORE_SHA, is not in the clone"
+            fi
+          fi
+          if [ -n "$BASE_SHA" ]; then
+            echo "pull request: the commits $BASE_SHA..$HEAD_SHA"
+            python tools/scan_publication.py --range "$BASE_SHA..$HEAD_SHA"
+          elif [ "$pushed" = yes ]; then
+            echo "push: the commits $BEFORE_SHA..$AFTER_SHA"
+            python tools/scan_publication.py --range "$BEFORE_SHA..$AFTER_SHA"
+          else
+            echo "$EVENT of $REF_TYPE: every commit reachable from HEAD"
+            python tools/scan_publication.py --history
+          fi
+
+  dco:
+    # Every commit of a push or pull request carries one Signed-off-by line matching its author. A commit whose
+    # author is Dependabot, matched by name and address together, is not held to the rule: Dependabot signs off
+    # with an address other than its author address (CONTRIBUTING.md). Pull requests are merged with "Rebase and
+    # merge" only (CONTRIBUTING.md, Merging): a merge commit, a sign-off repeated as a squash merge writes it, or a
+    # co-author trailer fails here, with a message that says so. The commit messages are checked by the job
+    # publication.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the sign-offs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          zero="0000000000000000000000000000000000000000"
+          if [ -n "$BASE_SHA" ]; then
+            range="$BASE_SHA..$HEAD_SHA"
+          elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$zero" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            range="$BEFORE_SHA..$HEAD_SHA"
+          else
+            range="$HEAD_SHA"
+          fi
+          echo "DCO range: $range"
+          commits="$(git rev-list "$range")"
+          if [ -z "$commits" ]; then commits="$HEAD_SHA"; fi
+          # Dependabot's commits are matched by the author's name and address together; a commit that carries
+          # Dependabot's sign-off under any other author is held to the rule like every other.
+          dependabot="dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>"
+          merging='pull requests are merged with "Rebase and merge" only; a merge commit or a squash merge is refused (CONTRIBUTING.md, Merging)'
+          fail=0
+          count=0
+          exempt=0
+          for sha in $commits; do
+            count=$((count + 1))
+            author="$(git show -s --format='%an <%ae>' "$sha")"
+            if [ "$author" = "$dependabot" ]; then
+              exempt=$((exempt + 1))
+              echo "commit $sha by $author is Dependabot's, and is not held to the sign-off rule"
+              continue
+            fi
+            expected="Signed-off-by: $author"
+            parents="$(git show -s --format='%P' "$sha" | wc -w)"
+            message="$(git show -s --format='%B' "$sha")"
+            signoffs="$(grep -ciFx -- "$expected" <<< "$message" || true)"
+            if [ "$parents" -gt 1 ]; then
+              echo "::error::commit $sha is a merge commit: $merging"
+              fail=1
+            elif [ "$signoffs" -gt 1 ]; then
+              echo "::error::commit $sha by $author is signed off $signoffs times, as a squash merge of several commits writes it: $merging"
+              fail=1
+            elif [ "$signoffs" -eq 0 ]; then
+              echo "::error::commit $sha by $author carries no matching Signed-off-by"
+              fail=1
+            fi
+            if grep -qi '^co-authored''-by:' <<< "$message"; then
+              echo "::error::commit $sha carries a co-author trailer, as a squash merge of several authors writes it: $merging"
+              fail=1
+            fi
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "Sign off with: git commit -s   (existing commit: git commit --amend -s)"
+            exit 1
+          fi
+          echo "DCO OK: $count commit(s) inspected: $((count - exempt)) signed off by their author, $exempt by Dependabot and exempt"

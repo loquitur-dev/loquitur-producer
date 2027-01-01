@@ -1,0 +1,233 @@
+name: release
+
+# Runs when a version tag vX.Y.Z is pushed, and by hand for a dry run. A tag push builds the sdist and the
+# wheel from the tag, checks and sums them, attests them, and creates a DRAFT GitHub release holding them. A
+# dry run (workflow_dispatch) builds and checks the same files and keeps them as a workflow artifact: it attests
+# nothing and creates no release, so no attestation is ever made for files built from a branch. Nothing here uploads to a package index: publishing the draft is the maintainer's own act, after
+# checking it.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  # loquitur-schemas, read from the canonical account, loquitur-dev, at the tag and commit the CI workflow pins: a
+  # tag moved to another commit fails the build job. tests/test_tools.py checks that the two workflows pin the same.
+  REF_OWNER: loquitur-dev
+  SCHEMAS_TAG: v0.1.1
+  SCHEMAS_COMMIT: b67a5bbec00e3d63b6be064ea9efdf8756f2a67e
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: A tag is released by pushing it, not by a dry run
+        # A dry run runs on a branch. Started by hand on a tag, it would build the tag's files with none of the
+        # tag checks below run.
+        if: github.event_name != 'push' && github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          echo "::error::a dry run runs on a branch; a tag is released by pushing it, not by running this workflow on $TAG"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history and every branch, for the default-branch check below.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is annotated, signed, on the commit checked out and on the default branch
+        if: github.event_name == 'push'
+        # Asked of GitHub's API, not of the clone: only the API reports whether GitHub verified the tag's
+        # signature, and it answers for the tag as GitHub holds it. GitHub marks a tag verified when its
+        # signature checks against a signing key of the account that made it.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if ! ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')"; then
+            echo "::error::GitHub's API gave no answer for the ref of tag $TAG"
+            exit 1
+          fi
+          IFS=$'\t' read -r ref_type tag_sha <<< "$ref"
+          if [ "$ref_type" != "tag" ]; then
+            if [ "$ref_type" = "commit" ]; then
+              echo "::error::tag $TAG is lightweight; a release tag is annotated and signed (git tag -s)"
+            else
+              echo "::error::the ref of tag $TAG names no tag object (type '$ref_type')"
+            fi
+            exit 1
+          fi
+          if ! tag="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '[.object.type, .object.sha, .verification.verified, .verification.reason] | @tsv')"; then
+            echo "::error::GitHub's API gave no answer for the tag object $tag_sha of $TAG"
+            exit 1
+          fi
+          IFS=$'\t' read -r target_type target_sha verified reason <<< "$tag"
+          if [ "$target_type" != "commit" ] || [ "$target_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::tag $TAG names $target_type $target_sha, not the commit this run builds ($GITHUB_SHA)"
+            exit 1
+          fi
+          if [ "$verified" != "true" ]; then
+            echo "::error::tag $TAG carries no signature GitHub verifies ($reason)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error::tag $TAG points at a commit that is not on $DEFAULT_BRANCH"
+            exit 1
+          fi
+          echo "tag $TAG: annotated, signed and verified, on $DEFAULT_BRANCH"
+
+  ci:
+    # Every check of the CI workflow, on the tagged commit. It waits for verify, so a tag verify refuses stops
+    # the run before the matrix starts.
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    # The one secret the acceptance job reads under any account but the canonical one (ci.yml says why), and no
+    # other.
+    secrets:
+      LOQUITUR_PROFILES_DEPLOY_KEY: ${{ secrets.LOQUITUR_PROFILES_DEPLOY_KEY }}
+
+  build:
+    needs: [ci, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build the sdist and the wheel
+        env:
+          SOURCE_DATE_EPOCH: "1700000000"
+          PYTHONHASHSEED: "0"
+        run: |
+          python -m pip install pip==26.2.1 build==1.6.1
+          python -m build
+      - name: Check the files
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "push" ]; then
+            python tools/check_dist.py dist --tag "$TAG"
+          else
+            python tools/check_dist.py dist
+          fi
+      # The dependency that is not on a package index, from the source the CI workflow installs it from. It is
+      # checked out after the build, so that nothing of it can enter the sdist.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.REF_OWNER }}/loquitur-schemas
+          ref: ${{ env.SCHEMAS_TAG }}
+          path: sibling/loquitur-schemas
+          persist-credentials: false
+      - name: loquitur-schemas is at the pinned commit
+        run: |
+          set -euo pipefail
+          head="$(git -C sibling/loquitur-schemas rev-parse HEAD)"
+          if [ "$head" != "$SCHEMAS_COMMIT" ]; then
+            echo "::error::loquitur-schemas $SCHEMAS_TAG is at $head, not the pinned $SCHEMAS_COMMIT"
+            exit 1
+          fi
+      - name: Write the CycloneDX SBOM of an environment holding the wheel
+        # The environment holds the wheel and the dependencies an install of it brings in, and no pip, so the SBOM
+        # lists what an install of the wheel brought in. The install reads local files only (--no-index):
+        # loquitur-schemas, which is on no package index, as a wheel of the sibling checkout at v0.1.1, the source
+        # the CI workflow installs it from; the other dependencies the two wheels declare, as the binary wheels pip
+        # downloads for them first, by their declared ranges. loquitur-schemas is never looked up on an index, so a
+        # package registered there under its name cannot enter the environment. The SBOM tool is pinned and installed
+        # in an environment of its own. The SBOM carries a serial number, so it is not byte-reproducible; it is
+        # attested as built.
+        run: |
+          set -euo pipefail
+          version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          wheel="dist/loquitur_produce-$version-py3-none-any.whl"
+          wheels="$RUNNER_TEMP/wheels"
+          python -m pip wheel --no-deps --wheel-dir "$wheels" ./sibling/loquitur-schemas
+          python tools/sbom_requirements.py "$wheel" "$wheels"/loquitur_schemas-0.1.1-*.whl > "$RUNNER_TEMP/requirements.txt"
+          python -m pip download --only-binary=:all: --dest "$wheels" -r "$RUNNER_TEMP/requirements.txt"
+          python -m venv --without-pip "$RUNNER_TEMP/sbom-env"
+          python -m pip --python "$RUNNER_TEMP/sbom-env/bin/python" install --no-index --find-links "$wheels" "$wheel"
+          "$RUNNER_TEMP/sbom-env/bin/python" -c 'import importlib.metadata as m; v = m.version("loquitur-schemas"); assert v == "0.1.1", v'
+          python -m venv "$RUNNER_TEMP/sbom-tool"
+          "$RUNNER_TEMP/sbom-tool/bin/python" -m pip install pip==26.2.1 cyclonedx-bom==7.5.0 cyclonedx-python-lib==11.12.0
+          "$RUNNER_TEMP/sbom-tool/bin/cyclonedx-py" environment --pyproject pyproject.toml --mc-type library             --of JSON -o "dist/loquitur_produce-$version.cdx.json" "$RUNNER_TEMP/sbom-env/bin/python"
+          grep -q '"serialNumber"' "dist/loquitur_produce-$version.cdx.json"
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz *.whl *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  attest:
+    # The only job that may sign. It checks out nothing and installs nothing.
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: The files are the ones the build job summed
+        working-directory: dist
+        run: sha256sum --strict -c SHA256SUMS
+      - name: Attest the provenance of every release file
+        # Only for a pushed tag: a dry run builds files under the release names from any branch, and an
+        # attestation of them would verify like one of a release unless the verifier pinned the source ref.
+        if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.whl
+            dist/*.cdx.json
+            dist/SHA256SUMS
+      - name: Say that this dry run attested nothing
+        if: github.event_name != 'push'
+        run: echo "::notice::a dry run built, summed and described the files and attested none"
+
+  release:
+    # Only for a pushed tag, and only as a draft.
+    needs: [build, attest]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: The files are the ones the build job summed
+        working-directory: dist
+        run: sha256sum --strict -c SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$TAG" --generate-notes dist/*

@@ -1,0 +1,16 @@
+# Byte-for-byte parity is the product: manifests, sidecars, packs and the rule vectors commit to
+# the SHA-256 of file *bytes*, so a checkout that rewrites line endings changes the very thing
+# the producer and its tests pin. With core.autocrlf=true and no .gitattributes, a fresh clone
+# on Windows would hash bytes that are not the bytes that were committed. Normalizing to LF
+# makes the working tree identical on every platform.
+* text=auto eol=lf
+
+# The JSON documents (packs, schemas, fixtures, rule vectors) are text whatever bytes they hold.
+*.json text eol=lf
+
+# Never touched: any translation here corrupts the artifact.
+*.zip binary
+*.bin binary
+*.pdf binary
+*.png binary
+*.jpg binary

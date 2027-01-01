@@ -1,0 +1,20 @@
+# Copyright and license of every file of this repository, in the REUSE 3.3 format
+# (https://reuse.software/spec-3.3/). NOTICE states the same in prose. No file carries a header
+# of its own: some files are bound by their digests, so the information is kept here, and this
+# file takes precedence over anything a file says.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Andrea Venè"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+# Byte copies of the evidence models of the loquitur-profiles releases fund_nav 1.0.0-preview.3 and
+# property 1.0.0-preview.2, test fixtures pinned by their digests, which keep the license of their
+# source, as NOTICE states.
+[[annotations]]
+path = "tests/fixtures/*/evidence-model.md"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Andrea Venè"
+SPDX-License-Identifier = "CC-BY-4.0"

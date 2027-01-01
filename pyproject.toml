@@ -1,0 +1,101 @@
+[build-system]
+# Pinned exactly: the wheel's bytes depend on the build backend.
+requires = ["setuptools==84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loquitur-produce"
+version = "0.1.0"
+description = "Reference producer of Loquitur evidence bundles: applies a policy pack, writes the receipt and the bundle, builds the bytes to sign (alpha preview)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "loquitur-schemas>=0.1.0,<0.2.0",
+  # Public-key signature verification only. >=50.0.0 is the security floor the other packages pin, the first
+  # release with no known advisory: wheels before 48.0.1 statically link an OpenSSL affected by GHSA-537c-gmf6-5ccf,
+  # and releases before 50.0.0 are affected by GHSA-m2h6-j472-rp4c and GHSA-jwv3-5hgf-82ww (X.509 verification, fixed
+  # in 49.0.0) and GHSA-g6cj-pr64-35w5 (PKCS#7 decryption, fixed in 50.0.0). The producer calls none of those three.
+  "cryptography>=50.0.0,<51",
+]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]
+authors = [{name = "Andrea Venè"}]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+
+[project.urls]
+# PyPI renders each of these as a link on the project page, and a released version's metadata cannot be
+# edited afterwards, so the account named here, loquitur-dev, is the one the repository is published under.
+Homepage = "https://github.com/loquitur-dev/loquitur-producer"
+Repository = "https://github.com/loquitur-dev/loquitur-producer"
+Documentation = "https://github.com/loquitur-dev/loquitur-producer#readme"
+Issues = "https://github.com/loquitur-dev/loquitur-producer/issues"
+
+[project.scripts]
+loquitur-produce = "loquitur.produce.cli:main"
+
+[project.optional-dependencies]
+dev = [
+  "build>=1.2",
+  # The build backend of [build-system], for tests/test_packaging.py, which builds the wheel without isolation.
+  "setuptools==84.0.0",
+  "hypothesis==6.167.0",
+  # The reference validator the input-schema tests compare the producer's own validator with.
+  "jsonschema>=4.21,<5",
+  # The linters are pinned exactly, at the versions the CI workflow installs, so that a check changes only with
+  # a commit.
+  "mypy==2.4.0",
+  "pytest>=8,<10",
+  "ruff==0.15.12",
+]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["loquitur", "loquitur.*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"loquitur.produce" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-config --strict-markers"
+markers = [
+  "acceptance: runs the reference verifiers (needs LOQUITUR_REF_DIR)",
+  "corpus: runs against the pinned conformance corpus (needs LOQUITUR_REF_DIR)",
+]
+
+[tool.mypy]
+packages = ["loquitur.produce"]
+mypy_path = "src"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["loquitur.schemas", "loquitur.schemas.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["loquitur"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501", "E402", "B017", "F811"]
+"tools/**" = ["E501"]

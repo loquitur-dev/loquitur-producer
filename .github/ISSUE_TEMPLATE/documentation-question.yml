@@ -1,0 +1,25 @@
+name: Documentation question or error
+description: Ask what a sentence of this repository's documents means, or report that it is unclear, contradictory or wrong.
+labels: ["documentation"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Where
+      description: The file and section, such as README.md, "The signature response", and the version or commit you read.
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question or error
+      description: What the text says, what you expected, and why the two differ. A question about the specification itself belongs to loquitur-protocol, and one about a policy pack to loquitur-profiles.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Before you submit
+      options:
+        - label: This is not a vulnerability report. Those go through the private channel in SECURITY.md.
+          required: true

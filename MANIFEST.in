@@ -1,0 +1,5 @@
+# The source distribution carries the package, its metadata and the licences, not the tests: they need the
+# fixtures, the rule vectors, the tools and the reference repositories of a checkout, so they are run from a clone.
+prune tests
+prune tools
+global-exclude *.py[cod]

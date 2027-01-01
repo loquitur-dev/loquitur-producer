@@ -1,0 +1,23 @@
+loquitur-produce
+Copyright 2026 Andrea Venè
+
+This product includes software developed by Andrea Venè as part of the
+Loquitur protocol project.
+
+The files tests/fixtures/fund_nav/evidence-model.md and
+tests/fixtures/property/evidence-model.md are byte copies of the evidence
+models profiles/fund_nav/1.0.0-preview.3/evidence-model.md and
+profiles/property/1.0.0-preview.2/evidence-model.md of the loquitur-profiles
+repository (https://github.com/loquitur-dev/loquitur-profiles), which licenses
+them under the Creative Commons Attribution 4.0 International license
+(CC BY 4.0). They keep that license here; its text is in
+LICENSES/CC-BY-4.0.txt. They are test data and are not part of the source
+distribution or the wheel.
+
+Every other file of this repository, the code, the tests and the documents
+among them, is licensed under either of
+
+- the Apache License, Version 2.0, in the LICENSE-APACHE file, or
+- the MIT license, in the LICENSE-MIT file,
+
+at your option (SPDX-License-Identifier: MIT OR Apache-2.0).
